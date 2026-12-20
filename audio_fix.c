@@ -818,7 +818,10 @@ static void install_fmod_hooks(void)
                     [2] sub-grupo filtravel  [3] passa-baixa  [4] sub-grupo seco
      +0xe0          FMODAudioSettings                                       */
 #define SUB_GROUPS 0x6c
-#define SUB_SETTINGS 0xe0
+/* Legacy Edition (dez/2026): os campos a partir de +0xe0 andaram 0x5c (+0x13c e +0x144).
+   O deslocamento e lido do proprio codigo da distancia efetiva (find_sub_level). */
+static int g_sub_level = 0xe8;
+#define SUB_SETTINGS (g_sub_level - 8)
 
 static void *g_groups_done;
 
@@ -1090,7 +1093,7 @@ static unsigned zone_hash(const char *t, int n)
 
 static void zone_table_update(void *self)
 {
-    char *lvl = get_level(self, 0xe8, 0x48, 0x308, 0xfc), *tab;
+    char *lvl = get_level(self, g_sub_level, 0x48, 0x308, 0xfc), *tab;
     unsigned p;
     int k, i, moved = 0;
     if (!lvl) return;
@@ -1153,12 +1156,12 @@ static float __attribute__((thiscall)) zone_hook(void *self, void *snd, const fl
     float d, s;
     if (g_zone_patched) zone_table_update(self);
     d = o_zone(self, snd, pos, occl);
-    if (cfg.log_samples > 0) dump_prop_table(self, 0xe8, 0x48, 0x308, 0xfc, 0x42c0, 0x40);
+    if (cfg.log_samples > 0) dump_prop_table(self, g_sub_level, 0x48, 0x308, 0xfc, 0x42c0, 0x40);
     if (cfg.log_samples > 0) {
         static PR_t pr;
         if (!pr) pr = (PR_t)((char *)GetModuleHandleW(NULL) + (0x10c50980 - 0x10900000));
         if (!memcmp(g_build, "GOG", 3))
-            zone_diag(self, snd, pos, 0xe8, 0x48, 0x308, 0xfc, pr, 0xbc, 0x44, 0x42c0, 0x40, 0x120);
+            zone_diag(self, snd, pos, g_sub_level, 0x48, 0x308, 0xfc, pr, 0xbc, 0x44, 0x42c0, 0x40, 0x120);
     }
     const float *sp = (const float *)((const char *)snd + 0x10);
     float dx = pos[0] - sp[0], dy = pos[1] - sp[1], dz = pos[2] - sp[2];
@@ -1174,6 +1177,20 @@ static float __attribute__((thiscall)) zone_hook(void *self, void *snd, const fl
     *occl = 1.0f + cfg.door_weight * (*occl - 1.0f);
     g_last.door = *occl;
     return d;
+}
+
+/* Inicio da distancia efetiva:  mov eax,[eax+N] ; push edi ; mov ecx,[eax+48h]  (N = nivel) */
+static void find_sub_level(const unsigned char *f)
+{
+    int i;
+    if (!readable(f, 0x50)) return;
+    for (i = 0; i < 0x40; i++)
+        if (f[i] == 0x8B && f[i + 1] == 0x80 && f[i + 4] == 0 && f[i + 5] == 0 &&
+            f[i + 6] == 0x57 && f[i + 7] == 0x8B && f[i + 8] == 0x48 && f[i + 9] == 0x48) {
+            g_sub_level = *(const int *)(f + i + 2);
+            logf_("subsistema de audio: nivel em +0x%x, FMODAudioSettings em +0x%x", g_sub_level, g_sub_level - 8);
+            return;
+        }
 }
 
 static int find_text(unsigned char **start, size_t *size)
@@ -1268,6 +1285,7 @@ static int try_patch_exe(int final)
         DWORD old;
         call = zone + zlen - 1;  /* opcode E8 */
         o_zone = (Zone_t)(call + 5 + *(int *)(call + 1));
+        find_sub_level((const unsigned char *)o_zone);
         if (VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &old)) {
             *(int *)(call + 1) = (int)((unsigned char *)zone_hook - (call + 5));
             VirtualProtect(call, 5, old, &old);
